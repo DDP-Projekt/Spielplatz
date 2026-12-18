@@ -151,7 +151,7 @@ func main() {
 	api.GET("/health", serve_health)
 	api.HEAD("/health", serve_health)
 
-	if viper.GetString("pprof") != "" {
+	if viper.GetBool("pprof") {
 		gin_pprof.Register(r, "/debug/pprof")
 	}
 

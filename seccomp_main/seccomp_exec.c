@@ -1,44 +1,54 @@
 #include <seccomp.h>
 #include <errno.h>
 #include <stdio.h>
-#include <unistd.h> 
+#include <stdlib.h>
+#include <unistd.h>
 
-void install_seccomp_filter() {
+// aborts the process, so that the program is never executed without a sandbox
+static void die(const char *msg, int rc) {
+    fprintf(stderr, "Sandbox Fehler: %s (%d)\n", msg, rc);
+    exit(1);
+}
+
+static void install_seccomp_filter(void) {
     // install seccomp filter that only allows some syscalls
-    scmp_filter_ctx ctx;
-    ctx = seccomp_init(SCMP_ACT_ERRNO(EPERM));
+    scmp_filter_ctx ctx = seccomp_init(SCMP_ACT_ERRNO(EPERM));
+    if (ctx == NULL) {
+        die("seccomp_init", 0);
+    }
 
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(exit), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(exit_group), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(brk), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(mmap), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(munmap), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(mremap), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(read), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(write), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(clock_gettime), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(clock_nanosleep), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(nanosleep), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(execve), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(seccomp), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(arch_prctl), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(set_tid_address), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(set_robust_list), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(rseq), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(uname), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(getpid), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(gettid), 0);
-    seccomp_rule_add(ctx, SCMP_ACT_ALLOW, SCMP_SYS(mprotect), 0);
+    const int allowed[] = {
+        SCMP_SYS(exit), SCMP_SYS(exit_group), SCMP_SYS(brk), SCMP_SYS(mmap),
+        SCMP_SYS(munmap), SCMP_SYS(mremap), SCMP_SYS(read), SCMP_SYS(write),
+        SCMP_SYS(clock_gettime), SCMP_SYS(clock_nanosleep), SCMP_SYS(nanosleep),
+        // needed to start the user program and for it to install its own (stricter) filter
+        SCMP_SYS(execve), SCMP_SYS(seccomp),
+        // needed by the startup code of the static user program
+        SCMP_SYS(arch_prctl), SCMP_SYS(set_tid_address), SCMP_SYS(set_robust_list),
+        SCMP_SYS(rseq), SCMP_SYS(uname), SCMP_SYS(getpid), SCMP_SYS(gettid), SCMP_SYS(mprotect),
+    };
+    for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); i++) {
+        int rc = seccomp_rule_add(ctx, SCMP_ACT_ALLOW, allowed[i], 0);
+        if (rc != 0) {
+            die("seccomp_rule_add", rc);
+        }
+    }
 
-    seccomp_load(ctx);
+    // seccomp_load also sets PR_SET_NO_NEW_PRIVS, which is inherited by the user program
+    int rc = seccomp_load(ctx);
+    if (rc != 0) {
+        die("seccomp_load", rc);
+    }
     seccomp_release(ctx);
 }
 
-extern int ddp_ddpmain();
-
 int main(int argc, char* argv[]) {
+    if (argc < 2) {
+        fprintf(stderr, "usage: %s <executable> [args...]\n", argv[0]);
+        return 1;
+    }
     install_seccomp_filter();
-    int err = execve(argv[1], argv + 1, NULL);
+    execve(argv[1], argv + 1, NULL);
     perror("execve");
     return 1;
 }
